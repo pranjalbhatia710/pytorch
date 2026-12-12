@@ -4473,6 +4473,30 @@ class TestBinaryUfuncsDevice(TestCase):
             test_x((2, 3), 1, [1.0, 2.0], device)
             test_x((2, 3), 1, [1.0, 2.0, 3.0, 4.0], device)
 
+    @dtypes(torch.uint8, torch.int8, torch.int16, torch.int32)
+    def test_trapezoid_integral_samples(self, device, dtype):
+        # The first pair sums to the largest representable value, the second
+        # to one more. Both integrals must equal the average of the samples.
+        mid = (torch.iinfo(dtype).max + 1) // 2
+        y = torch.tensor([[mid - 1, mid], [mid, mid]], dtype=dtype, device=device)
+        x = torch.tensor([0.0, 1.0], device=device)
+        expected = torch.tensor([mid - 0.5, mid], device=device)
+        self.assertEqual(torch.trapezoid(y, x), expected)
+        self.assertEqual(torch.trapezoid(y), expected)
+        self.assertEqual(torch.trapz(y, x), expected)
+        self.assertEqual(torch.cumulative_trapezoid(y, x), expected.unsqueeze(-1))
+        self.assertEqual(torch.cumulative_trapezoid(y), expected.unsqueeze(-1))
+
+    @dtypes(torch.uint8, torch.float32)
+    def test_trapezoid_unsigned_coordinates(self, device, dtype):
+        # A constant function integrates to its value times the signed distance.
+        x = torch.tensor([250, 5, 7], dtype=torch.uint8, device=device)
+        y = torch.full((3,), 100, dtype=dtype, device=device)
+        out_dtype = dtype if dtype.is_floating_point else torch.get_default_dtype()
+        expected = torch.tensor([-24500.0, -24300.0], dtype=out_dtype, device=device)
+        self.assertEqual(torch.trapezoid(y, x), expected[-1])
+        self.assertEqual(torch.cumulative_trapezoid(y, x), expected)
+
     @skipIf(not TEST_SCIPY, "Scipy required for the test.")
     def test_cumulative_trapezoid(self, device):
         import scipy.integrate

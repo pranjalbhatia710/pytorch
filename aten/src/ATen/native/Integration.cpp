@@ -20,6 +20,26 @@
 namespace at::native {
 namespace {
 
+// Widen before adding samples or subtracting coordinates. Promotion during
+// multiplication or reduction would happen after the overflow.
+Tensor widen_integral(const Tensor& t) {
+    const auto type = t.scalar_type();
+    if (type == kByte || type == kChar || type == kShort || type == kInt) {
+        return t.to(kLong);
+    }
+    return t;
+}
+
+Tensor adjacent_sum(const Tensor& y, int64_t dim) {
+    const auto values = widen_integral(y);
+    return values.slice(dim, 0, -1) + values.slice(dim, 1);
+}
+
+Tensor adjacent_difference(const Tensor& x, int64_t dim) {
+    const auto coords = widen_integral(x);
+    return coords.slice(dim, 1) - coords.slice(dim, 0, -1);
+}
+
 // The estimated integral of a function y of x,
 // sampled at points (y_1, ..., y_n) that are separated by distance (dx_1, ..., dx_{n-1}),
 // is given by the trapezoid rule:
@@ -29,17 +49,15 @@ namespace {
 // TODO: if we extend TensorIterator to accept 3 inputs,
 // we can probably make this a bit more performant.
 Tensor do_trapezoid(const Tensor& y, const Tensor& dx, int64_t dim) {
-    Tensor left = y.slice(dim, 0, -1);
-    Tensor right = y.slice(dim, 1);
-    // If the dimensions of 'dx' and '(left + right)' do not match
-    // broadcasting is attempted here.
-    return ((left + right) * dx).sum(dim) / 2.;
+    return (adjacent_sum(y, dim) * dx).sum(dim) / 2.;
 }
 
 // When dx is constant, the above formula simplifies
 // to dx * [(\sum_{i=1}^n y_i) - (y_1 + y_n)/2]
 Tensor do_trapezoid(const Tensor& y, double dx, int64_t dim) {
-    return (y.sum(dim) - (y.select(dim, 0) + y.select(dim, -1)) * 0.5) * dx;
+    const auto endpoints =
+        widen_integral(y.select(dim, 0)) + widen_integral(y.select(dim, -1));
+    return (y.sum(dim) - endpoints * 0.5) * dx;
 }
 
 Tensor zeros_like_except(const Tensor& y, int64_t dim) {
@@ -50,17 +68,11 @@ Tensor zeros_like_except(const Tensor& y, int64_t dim) {
 }
 
 Tensor do_cumulative_trapezoid(const Tensor& y, const Tensor& dx, int64_t dim) {
-    Tensor left = y.slice(dim, 0, -1);
-    Tensor right = y.slice(dim, 1);
-
-    return ((left + right) * dx).cumsum(dim) / 2.;
+    return (adjacent_sum(y, dim) * dx).cumsum(dim) / 2.;
 }
 
 Tensor do_cumulative_trapezoid(const Tensor& y, double dx, int64_t dim) {
-    Tensor left = y.slice(dim, 0, -1);
-    Tensor right = y.slice(dim, 1);
-
-    return (dx /2. * (left + right)).cumsum(dim);
+    return (dx / 2. * adjacent_sum(y, dim)).cumsum(dim);
 }
 // Given the current shape of a Tensor and a target number of dimensions,
 // returns a new shape with the same values as the original shape,
@@ -111,10 +123,7 @@ Tensor trapezoid(const Tensor& y, const Tensor& x, int64_t dim) {
     }
     // Note the .slice operation reduces the dimension along 'dim' by 1,
     // while the sizes of other dimensions are untouched.
-    Tensor x_left = x_viewed.slice(dim, 0, -1);
-    Tensor x_right = x_viewed.slice(dim, 1);
-
-    Tensor dx = x_right - x_left;
+    Tensor dx = adjacent_difference(x_viewed, dim);
     return do_trapezoid(y, dx, dim);
 }
 
@@ -153,9 +162,7 @@ Tensor cumulative_trapezoid(const Tensor& y, const Tensor& x, int64_t dim) {
     } else {
         x_viewed = x;
     }
-    Tensor x_left = x_viewed.slice(dim, 0, -1);
-    Tensor x_right = x_viewed.slice(dim, 1);
-    Tensor dx = x_right - x_left;
+    Tensor dx = adjacent_difference(x_viewed, dim);
 
     return do_cumulative_trapezoid(y, dx, dim);
 }
